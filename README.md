@@ -21,7 +21,9 @@ After the tap, the same card stays up for 5 seconds (`▶ Banning @ton_rewards_d
 
 **Track:** 01 Messaging & News (Telegram). Also entered for Best Telegram integration.
 
-**Demo video (2:47):** https://youtu.be/tvEzf9uGq3c
+**Demo video (2:47):** https://youtu.be/NTvL5Y9afkg
+
+**What it does that Even AI can't:** Even AI can answer questions, but it can't watch your Telegram groups or ban a scammer. Warden is an admin bot that acts inside Telegram, and the glasses only show the verdict and take the decision.
 
 ## The problem
 
