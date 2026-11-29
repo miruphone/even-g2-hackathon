@@ -24,11 +24,28 @@ export interface Line {
 const ADMIN_VOICE = process.env.TTS_ADMIN_VOICE ?? 'Aoede'
 
 export const LINES = {
-  intro: { caption: '', say: 'Meet Warden. It moderates Telegram groups from Even Realities G2 glasses, so admins can keep their eyes up and their hands free.' },
+  intro: { caption: '', say: 'Meet Warden: Telegram moderation for Even Realities G2 glasses.' },
+  evenai: {
+    caption: "Even AI can't watch your Telegram groups or ban a scammer. Warden can.",
+    sub: 'An admin bot acts inside Telegram; the glasses only show the verdict and take the decision.',
+    say: "Even AI can answer questions, but it can't watch your Telegram groups or ban a scammer. Warden is an admin bot that acts inside Telegram, and the glasses only decide.",
+  },
+  pair1: {
+    caption: 'Before the meetup, Miru connects Warden: the glasses show a code, she sends it to the bot.',
+    say: 'Before the meetup, Miru connects Warden. Her glasses show a six digit code, and she sends it to the Warden bot in Telegram.',
+  },
+  pair2: {
+    caption: 'Paired. One button adds the bot to her groups, with the admin rights already selected.',
+    say: 'Paired. One button adds the bot to her groups, with the admin rights it needs already selected.',
+  },
+  pair3: {
+    caption: 'The bot confirms what it can do in each group. The glasses go on watch.',
+    say: 'The bot confirms what it can do in each group, and her glasses go on watch.',
+  },
   miru: {
-    caption: 'Miru runs three crypto Telegram groups, and she is out at a meetup.',
-    sub: 'Warden watches the groups for her. The glasses stay quiet until something needs her.',
-    say: "Miru runs three crypto Telegram groups, and she's out at a meetup. Warden watches the groups, and her glasses stay quiet until something needs her.",
+    caption: 'Now she is at the meetup. Her three groups keep chatting.',
+    sub: 'The glasses stay quiet until something needs her.',
+    say: "Now she's at the meetup, and her three groups keep chatting. The glasses stay quiet until something needs her.",
   },
   drainer1: { caption: 'A drainer bot posts the same fake airdrop in all three groups.', say: 'A drainer bot posts the same fake airdrop in all three groups.' },
   drainer2: {

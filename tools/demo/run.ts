@@ -28,7 +28,7 @@ async function post(url: string, body: unknown = {}) {
   if (!res.ok) throw new Error(`${url}: ${res.status}`)
 }
 
-const stage = (s: { caption?: string; sub?: string; mode?: 'groups' | 'dm'; title?: string; gesture?: string; voice?: string }) => post(`${MOCK}/mock/stage`, s)
+const stage = (s: { caption?: string; sub?: string; mode?: 'groups' | 'dm'; title?: string; gesture?: string; voice?: string; picker?: boolean }) => post(`${MOCK}/mock/stage`, s)
 /** Show a line's caption and speak it; resolves when the narration ends. */
 async function say(id: LineId) {
   const l: Line = LINES[id]
@@ -77,12 +77,14 @@ const ring = {
 // ------------------------------------------------------------------ Warden state
 
 interface Card { id: string; kind: string; title: string; draft?: string; ai?: string; likelyOk?: boolean; status: string; actions: { id: string; label: string }[]; attempt?: string; resolution?: { summary: string } }
-interface Feed { queue: Card[]; recent: Card[]; paired: boolean }
+interface Feed { queue: Card[]; recent: Card[]; paired: boolean; code?: string; groups: { title: string; rights: boolean }[] }
 
+/** The glasses' session: the paired one, or before pairing the newest one (it holds the code). */
 function token(): string {
   const d = JSON.parse(readFileSync(DATA, 'utf8')) as { sessions: { token: string; userId?: number; lastSeen: number }[] }
-  const s = d.sessions.filter(x => x.userId).sort((a, b) => b.lastSeen - a.lastSeen)[0]
-  if (!s) throw new Error('No paired session in ' + DATA + '. Pair the simulator first (send the code with the mock viewer).')
+  const byAge = [...d.sessions].sort((a, b) => b.lastSeen - a.lastSeen)
+  const s = byAge.find(x => x.userId) ?? byAge[0]
+  if (!s) throw new Error('No session in ' + DATA + '. Start the simulator first.')
   return s.token
 }
 
@@ -112,18 +114,41 @@ const shown = (pred: (c: Card) => boolean) => (f: Feed) => {
 async function main() {
   await ensureVoices()
   const f0 = await feed()
-  if (!f0.paired) throw new Error('The simulator is not paired yet.')
+  // Unpaired, with the bot in no group yet (scripts: TGMOCK_ADD_BOT=later), the take opens with setup.
+  const onboard = !f0.paired
+  if (onboard && !f0.code) throw new Error('The glasses show no pairing code yet.')
   if (f0.queue.some(c => c.status === 'open')) throw new Error('Open cards left from an earlier run: restart the mock stack first.')
   let done = f0.recent.length
   const result = (what: string) => until(what, f => f.recent.length > done && f.recent[0], 20_000).then(r => (done++, r))
 
-  await stage({ mode: 'groups', caption: '', sub: '', title: '' })
+  await stage({ mode: onboard ? 'dm' : 'groups', caption: '', sub: '', title: '', picker: false })
   if (RECORD) await (await import('./obs.ts')).startRecording()
-  await sleep(2000) // establishing shot: the world and the quiet glasses
+  await sleep(1500) // establishing shot: the world and the glasses
   await stage({ title: 'Warden|Telegram moderation on Even G2: eyes up, hands free|Heads Up hackathon · Track 01 Messaging (Telegram)' })
-  await sleep(1500)
+  await sleep(1200)
   await say('intro')
   await stage({ title: '' })
+  await say('evenai')
+
+  // 0. Connect: code from the glasses to the bot, then the bot into the groups ----
+  if (onboard) {
+    const pairing = say('pair1')
+    await sleep(3500)
+    await post(`${MOCK}/mock/dm`, { text: f0.code })
+    await until('pairing', f => f.paired)
+    await pairing
+    const adding = say('pair2')
+    await sleep(1800)
+    await stage({ picker: true })
+    await sleep(2600)
+    await stage({ picker: false })
+    await post(`${MOCK}/mock/add-bot`, {})
+    await until('the three groups', f => f.groups.length === 3 && f.groups.every(g => g.rights))
+    await adding
+    await say('pair3')
+    await sleep(600)
+    await stage({ mode: 'groups' })
+  }
   await scenario('chatter')
   await say('miru')
 
@@ -195,30 +220,7 @@ async function main() {
   }
   await sleep(800)
 
-  // 5. Join requests -------------------------------------------------------------
-  await scenario('joinreq')
-  const joins = say('join1')
-  await until('the risky join request', shown(c => c.kind === 'join' && c.actions[0]?.id === 'decline'))
-  await sleep(2000)
-  await ring.tap(0)
-  await result('the first decision')
-  await joins
-  await until('the second join request', shown(c => c.kind === 'join' && c.actions[0]?.id === 'approve'), 8000)
-  await ring.tap(0)
-  await say('join2')
-  await result('the second decision')
-  await sleep(600)
-
-  // 6. Telegram-side setup ---------------------------------------------------------
-  await stage({ mode: 'dm' })
-  const setupLine = say('setup')
-  await sleep(1500)
-  await post(`${MOCK}/mock/dm`, { text: '/status' })
-  await setupLine
-  await sleep(800)
-  await stage({ mode: 'groups' })
-
-  // 7. Close ------------------------------------------------------------------------
+  // 5. Close ------------------------------------------------------------------------
   await say('close')
   await sleep(400)
   await stage({ caption: '', sub: '', title: 'Warden|github.com/miruphone/even-g2-hackathon|Even Hub SDK · Telegram Bot API · OpenAI · narration: Gemini TTS' })

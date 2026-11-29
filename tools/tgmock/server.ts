@@ -44,7 +44,7 @@ let nextUserId = 5000
 let waiters: (() => void)[] = []
 const log: string[] = []
 // What the demo overlay shows next to the glasses (set by tools/demo).
-const stage: { caption: string; sub: string; mode: 'groups' | 'dm'; gesture?: { name: string; at: number }; voice?: { id: string; at: number }; title: string } = { caption: '', sub: '', mode: 'groups', title: '' }
+const stage: { caption: string; sub: string; mode: 'groups' | 'dm'; gesture?: { name: string; at: number }; voice?: { id: string; at: number }; title: string; picker: boolean } = { caption: '', sub: '', mode: 'groups', title: '', picker: false }
 const VOICE_DIR = resolve(process.env.DEMO_OUT ?? 'demo-out', 'voice')
 let stageSeenAt = 0 // last poll from the /stage overlay (so a recorder can wait for it to load)
 
@@ -75,12 +75,17 @@ for (const [id, title] of [[-1001, 'TONfront Community'], [-1002, 'TONfront Trad
   for (const r of regulars) c.members.set(r.id, { user: r, status: 'member' })
 }
 
-// The bot "was added" to every group as an admin, as on real Telegram.
-queueMicrotask(() => {
+// The bot "is added" to every group as an admin, as on real Telegram: at start,
+// or with TGMOCK_ADD_BOT=later only when POST /mock/add-bot says so (the demo
+// shows that step).
+function addBot(ids?: number[]) {
   for (const c of chats.values()) {
+    if (ids && !ids.includes(c.chat.id)) continue
     push({ my_chat_member: { chat: c.chat, from: ADMIN, date: Math.floor(Date.now() / 1000), old_chat_member: { status: 'left', user: BOT }, new_chat_member: { status: 'administrator', user: BOT } } })
+    note(`bot added to ${c.chat.title}`)
   }
-})
+}
+if (process.env.TGMOCK_ADD_BOT !== 'later') queueMicrotask(() => addBot())
 
 function push(u: Omit<TgUpdate, 'update_id'>) {
   updates.push({ update_id: updateId++, ...u } as TgUpdate)
@@ -448,6 +453,7 @@ createServer(async (req, res) => {
       if (typeof b.sub === 'string') stage.sub = b.sub
       if (typeof b.title === 'string') stage.title = b.title
       if (b.mode === 'groups' || b.mode === 'dm') stage.mode = b.mode
+      if (typeof b.picker === 'boolean') stage.picker = b.picker
       if (typeof b.gesture === 'string') stage.gesture = { name: b.gesture, at: Date.now() }
       if (typeof b.voice === 'string') stage.voice = { id: b.voice, at: Date.now() }
       return json(res, 200, { ok: true })
@@ -458,6 +464,11 @@ createServer(async (req, res) => {
       dms.push({ from: ADMIN.first_name, text, at: Date.now() })
       const chat: TgChat = { id: ADMIN.id, type: 'private', first_name: ADMIN.first_name }
       push({ message: { message_id: messageId++, from: ADMIN, chat, date: Math.floor(Date.now() / 1000), text } })
+      return json(res, 200, { ok: true })
+    }
+    if (req.method === 'POST' && url.pathname === '/mock/add-bot') {
+      const b = await body(req)
+      addBot(Array.isArray(b.chats) ? (b.chats as number[]) : undefined)
       return json(res, 200, { ok: true })
     }
     if (req.method === 'POST' && url.pathname === '/mock/say') {

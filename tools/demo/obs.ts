@@ -7,7 +7,7 @@
 //   node tools/demo/obs.ts check     start OBS, build the scene, take a screenshot
 //   node tools/demo/run.ts --record  record a take
 
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -190,7 +190,18 @@ async function overlayReady(since: number) {
   throw new Error('the overlay did not load in OBS')
 }
 
+/**
+ * Is the G2Sim window open? When it is gone, OBS window capture silently falls
+ * back to another window of the same class (the Epic Games Launcher is one).
+ */
+function g2simOpen(): boolean {
+  if (process.platform !== 'win32') return true
+  const out = execFileSync('powershell.exe', ['-NoProfile', '-Command', `(Get-Process UnrealEditor -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -like '${WINDOW_MATCH}*').Count`], { encoding: 'utf8' })
+  return Number(out.trim() || 0) > 0
+}
+
 export async function startRecording() {
+  if (!g2simOpen()) throw new Error(`G2Sim is not running (no window "${WINDOW_MATCH}…"): start it first`)
   const o = await launch()
   const t = Date.now()
   await setup(o)
@@ -205,6 +216,7 @@ export async function stopRecording(): Promise<string | undefined> {
   if (!obs) return undefined
   const r = await obs.call<{ outputPath?: string }>('StopRecord', {}, true)
   console.log(`[obs] saved ${r.outputPath ?? '(no output)'}`)
+  if (!g2simOpen()) console.error('[obs] WARNING: the G2Sim window closed during the take; the recording shows another window. Record again.')
   await sleep(1500) // let OBS finish the file
   await quit()
   return r.outputPath
