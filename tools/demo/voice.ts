@@ -145,6 +145,52 @@ function wav(pcm: Buffer, rate: number): Buffer {
   return Buffer.concat([h, pcm])
 }
 
+/**
+ * The TTS answer may be raw PCM or a whole WAV file (header, then a metadata
+ * chunk after the samples). Return only the samples: played as audio, the
+ * header and metadata are a burst of noise at each end of the clip.
+ */
+function samplesOf(buf: Buffer, rate: number): { pcm: Buffer; rate: number } {
+  if (buf.subarray(0, 4).toString('latin1') !== 'RIFF') return { pcm: buf, rate }
+  let at = 12
+  let r = rate
+  while (at + 8 <= buf.length) {
+    const id = buf.subarray(at, at + 4).toString('latin1')
+    const size = buf.readUInt32LE(at + 4)
+    if (id === 'fmt ') r = buf.readUInt32LE(at + 12)
+    if (id === 'data') return { pcm: buf.subarray(at + 8, Math.min(buf.length, at + 8 + size) & ~1), rate: r }
+    at += 8 + size + (size & 1)
+  }
+  throw new Error('TTS WAV without a data chunk')
+}
+
+/** Short fades so a clip never starts or stops on a non-zero sample (an audible click). */
+function fade(pcm: Buffer, rate: number): Buffer {
+  const out = Buffer.from(pcm)
+  const n = out.length / 2
+  const fin = Math.min(n, Math.round(rate * 0.01))
+  const fout = Math.min(n, Math.round(rate * 0.03))
+  for (let i = 0; i < fin; i++) out.writeInt16LE(Math.round(out.readInt16LE(i * 2) * (i / fin)), i * 2)
+  for (let i = 0; i < fout; i++) {
+    const k = n - 1 - i
+    out.writeInt16LE(Math.round(out.readInt16LE(k * 2) * (i / fout)), k * 2)
+  }
+  return out
+}
+
+/** Clean up clips written before samplesOf existed (they carry the TTS WAV inside). */
+export function repairClips() {
+  for (const id of Object.keys(LINES) as LineId[]) {
+    if (!existsSync(clipPath(id))) continue
+    const buf = readFileSync(clipPath(id))
+    const inner = buf.subarray(44)
+    if (inner.subarray(0, 4).toString('latin1') !== 'RIFF') continue
+    const { pcm, rate } = samplesOf(inner, buf.readUInt32LE(24))
+    writeFileSync(clipPath(id), wav(fade(trim(pcm, rate), rate), rate))
+    console.log(`[voice] repaired ${id}: ${(clipMs(id) / 1000).toFixed(1)}s`)
+  }
+}
+
 /** Drop silence at both ends (keeping 80 ms), so the demo can pace itself on clip length. */
 function trim(pcm: Buffer, rate: number): Buffer {
   const n = pcm.length / 2
@@ -173,8 +219,8 @@ async function generate(id: LineId) {
     const j = (await res.json()) as { candidates?: { content?: { parts?: { inlineData?: { mimeType: string; data: string } }[] } }[]; error?: { message: string } }
     const part = j.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData
     if (res.ok && part) {
-      const rate = Number(/rate=(\d+)/.exec(part.mimeType)?.[1] ?? 24000)
-      writeFileSync(clipPath(id), wav(trim(Buffer.from(part.data, 'base64'), rate), rate))
+      const { pcm, rate } = samplesOf(Buffer.from(part.data, 'base64'), Number(/rate=(\d+)/.exec(part.mimeType)?.[1] ?? 24000))
+      writeFileSync(clipPath(id), wav(fade(trim(pcm, rate), rate), rate))
       return
     }
     if (attempt >= 4) throw new Error(`${id}: ${res.status} ${j.error?.message ?? 'no audio in response'}`)
@@ -192,7 +238,8 @@ export async function ensureVoices(all = false) {
 }
 
 if (process.argv[1]?.endsWith('voice.ts')) {
-  ensureVoices(process.argv.includes('--all')).catch(e => {
+  if (process.argv.includes('--repair')) repairClips()
+  else ensureVoices(process.argv.includes('--all')).catch(e => {
     console.error('[voice]', (e as Error).message)
     process.exit(1)
   })

@@ -14,7 +14,7 @@ import { resolve } from 'node:path'
 
 const OBS_DIR = process.env.OBS_DIR ?? 'C:/Program Files/obs-studio/bin/64bit'
 const PORT = Number(process.env.OBS_PORT ?? 4455)
-const WINDOW_MATCH = process.env.G2SIM_WINDOW ?? 'G2Sim'
+const WINDOW_MATCH = process.env.G2SIM_WINDOW ?? 'G2Sim (64-bit'
 const STAGE_URL = process.env.STAGE_URL ?? 'http://localhost:8081/stage'
 const OUT_DIR = resolve(process.env.DEMO_OUT ?? 'demo-out')
 const NAME = 'Warden Demo'
