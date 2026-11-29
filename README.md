@@ -21,7 +21,7 @@ After the tap, the same card stays up for 5 seconds (`▶ Banning @ton_rewards_d
 
 **Track:** 01 Messaging & News (Telegram). Also entered for Best Telegram integration.
 
-**Demo video (2:56):** https://youtu.be/i-VfNVTMjZw
+**Demo video (2:47):** https://youtu.be/tvEzf9uGq3c
 
 ## The problem
 
