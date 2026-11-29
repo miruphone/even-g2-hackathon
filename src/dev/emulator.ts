@@ -44,6 +44,9 @@ type Command =
   | { type: 'route'; on: boolean }
   | { type: 'image'; dataUrl: string | null; name?: string }
   | { type: 'raw'; method: string; data: unknown }
+  // Speech for the emulated microphone: base64 16 kHz s16le mono PCM, streamed
+  // as audio events in real time (100 ms chunks) while the app has the mic open.
+  | { type: 'speak'; pcm: string }
 
 interface Capture { kind: 'text' | 'list'; id: number; name: string }
 
@@ -139,11 +142,26 @@ export function installEmulator(bridge: EvenAppBridge) {
 
   // ------------------------------------------------------------ wrap: audio
   const origAudio = bridge.audioControl.bind(bridge)
+  // The simulator has no microphone of its own: keep the mic "open" here even
+  // when the host refuses, so the 'speak' command can feed it.
   bridge.audioControl = async (isOpen, source) => {
-    const ok = await origAudio(isOpen, source)
-    st.audio = { on: isOpen && ok, source: String(source ?? 'glasses') }
+    try {
+      await origAudio(isOpen, source)
+    } catch (e) {
+      log(`[emu] audioControl はホストで失敗、エミュレートします: ${String(e)}`)
+    }
+    st.audio = { on: isOpen, source: String(source ?? 'glasses') }
     report()
-    return ok
+    return true
+  }
+  const speak = async (b64: string) => {
+    const bin = atob(b64)
+    const CHUNK = 3200 // 100 ms
+    for (let i = 0; i < bin.length; i += CHUNK) {
+      if (!st.audio.on) break
+      hub('audioEvent', { audioPcm: btoa(bin.slice(i, i + CHUNK)) })
+      await new Promise(r => setTimeout(r, 100))
+    }
   }
 
   // -------------------------------------------------------------- wrap: IMU
@@ -332,6 +350,10 @@ export function installEmulator(bridge: EvenAppBridge) {
         break
       case 'raw':
         push(cmd.method, cmd.data)
+        break
+      case 'speak':
+        if (!st.audio.on) log('[emu] speak: マイクが開いていません（カード上で長押し中に送ってください）')
+        else void speak(cmd.pcm)
         break
     }
     report()

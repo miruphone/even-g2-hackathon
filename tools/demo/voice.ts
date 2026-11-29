@@ -16,7 +16,12 @@ export interface Line {
   caption: string
   sub?: string
   say: string
+  /** Another voice (the admin speaking to her glasses); the narrator by default. */
+  voice?: string
 }
+
+/** Miru's own voice, for the commands she speaks to the glasses. */
+const ADMIN_VOICE = process.env.TTS_ADMIN_VOICE ?? 'Aoede'
 
 export const LINES = {
   intro: { caption: '', say: 'Meet Warden. It moderates Telegram groups from Even Realities G2 glasses, so admins can keep their eyes up and their hands free.' },
@@ -31,7 +36,12 @@ export const LINES = {
     sub: 'Rules flag it in milliseconds. OpenAI confirms and writes the one-line reason.',
     say: 'Warden mutes it everywhere at once, and shows her only the verdict, never the message. The rules flag it in milliseconds, and OpenAI confirms it with a one-line reason.',
   },
-  drainer3: { caption: 'One swipe picks "Ban + purge + warn". One tap does it.', say: 'One swipe picks ban, purge and warn. One tap does it.' },
+  drainer3: { caption: 'She holds the ring and just says it.', say: 'She holds the ring, and just says it.' },
+  drainer3b: {
+    caption: 'Speech only picks the action and writes the warning. A tap confirms.',
+    sub: 'Voice never runs an action by itself.',
+    say: 'Her words pick the action and write the warning. A tap confirms it.',
+  },
   drainer4: {
     caption: 'For 5 seconds she can still undo. She sees the warning Warden wrote before it is posted.',
     say: "For five seconds she can still undo, and she sees the warning Warden wrote before it's posted.",
@@ -75,14 +85,16 @@ export const LINES = {
   setup: {
     caption: 'Setup lives in Telegram: send the 6-digit code from the glasses, add the bot with one button.',
     sub: 'The bot tells her what it can do in each group, and /status checks it any time.',
-    say: 'Setup lives in Telegram. Send the six digit code from the glasses, and add the bot with one button. The bot tells her what it can do in each group.',
+    say: 'Setup lives in Telegram. Send the code from the glasses, and add the bot with one button.',
   },
   close: {
     caption: 'Message text never reaches the glasses. Every action can be undone for 5 seconds.',
     sub: 'Admin rights are checked with Telegram before every action and again when it commits.',
-    say: 'Message text never reaches the glasses. Every action can be undone for five seconds, and admin rights are checked with Telegram before every action.',
+    say: 'Message text never reaches the glasses, and every action can be undone for five seconds.',
   },
   outro: { caption: '', say: 'Warden. Guard your groups, without reading them.' },
+  // Spoken by Miru to the glasses (hold the ring, speak, release).
+  cmdDrainer: { caption: '"Ban them, and tell everyone the airdrop is fake."', say: 'Ban them, and tell everyone the airdrop is fake.', voice: ADMIN_VOICE },
 } satisfies Record<string, Line>
 
 export type LineId = keyof typeof LINES
@@ -95,6 +107,24 @@ export function clipMs(id: LineId): number {
   const rate = buf.readUInt32LE(24)
   const dataBytes = buf.length - 44
   return Math.round((dataBytes / (rate * 2)) * 1000)
+}
+
+/** A clip as the G2 microphones would deliver it: 16 kHz s16le mono PCM, base64. */
+export function micPcm(id: LineId): string {
+  const buf = readFileSync(clipPath(id))
+  const rate = buf.readUInt32LE(24)
+  const src = buf.subarray(44)
+  const n = src.length / 2
+  const m = Math.floor((n * 16000) / rate)
+  const out = Buffer.alloc(m * 2)
+  for (let i = 0; i < m; i++) {
+    const x = (i * rate) / 16000
+    const a = Math.min(n - 1, Math.floor(x))
+    const b = Math.min(n - 1, a + 1)
+    const f = x - a
+    out.writeInt16LE(Math.round(src.readInt16LE(a * 2) * (1 - f) + src.readInt16LE(b * 2) * f), i * 2)
+  }
+  return out.toString('base64')
 }
 
 function wav(pcm: Buffer, rate: number): Buffer {
@@ -132,7 +162,7 @@ async function generate(id: LineId) {
   if (!key) throw new Error('GEMINI_API_KEY is not set')
   const body = {
     contents: [{ role: 'user', parts: [{ text: LINES[id].say }] }],
-    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } } },
+    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: (LINES[id] as Line).voice ?? VOICE } } } },
   }
   for (let attempt = 1; ; attempt++) {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {

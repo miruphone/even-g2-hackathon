@@ -9,7 +9,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join as pathJoin } from 'node:path'
 import { test } from 'node:test'
-import type { Verdict } from './classify.ts'
+import { parseCommand, type Verdict } from './classify.ts'
 import { analyzeMessage } from './detect.ts'
 import { Engine } from './engine.ts'
 import { type Telegram, type TgChatMember, type TgMessage, type TgUpdate, type TgUser } from './telegram.ts'
@@ -680,4 +680,49 @@ test('scam cards carry a ready warning draft with no links or handles', async ()
   const card = t.engine.feed(alice)!.queue[0]
   assert.ok(card.draft?.startsWith("⚠️"), card.draft ?? "no draft")
   assert.doesNotMatch(card.draft!, /https?:|t\.me|@drop/)
+})
+
+// ---------------------------------------------------------------- voice
+
+test('spoken commands map onto the card\'s own actions only', () => {
+  const scam = ['ban', 'ban_warn', 'mute', 'dismiss'] as const
+  assert.deepEqual(parseCommand('Ban him.', [...scam]), { action: 'ban', note: undefined })
+  assert.deepEqual(parseCommand('Ban them all and warn the group', [...scam]), { action: 'ban_warn', note: undefined })
+  assert.deepEqual(parseCommand('Ban them and tell everyone the airdrop is fake.', [...scam]), { action: 'ban_warn', note: 'the airdrop is fake' })
+  assert.equal(parseCommand("That's not spam, she's fine", [...scam]).action, 'dismiss')
+  assert.equal(parseCommand('Mute.', [...scam]).action, 'mute')
+  assert.equal(parseCommand('Lock it down', ['lock', 'dismiss']).action, 'lock')
+  assert.equal(parseCommand('Let them in', ['approve', 'decline', 'later']).action, 'approve')
+  // An action the card does not offer is never picked.
+  assert.equal(parseCommand('Lock the group', [...scam]).action, undefined)
+  assert.equal(parseCommand('what is this', [...scam]).action, undefined)
+  // Ban on a card that only has "ban + warn" still means ban + warn, without a note.
+  assert.deepEqual(parseCommand('ban', ['ban_warn', 'dismiss']), { action: 'ban_warn', note: undefined })
+})
+
+test('voice only selects an action; the spoken warning becomes a safe draft', async () => {
+  const t = await setup()
+  const alice = await t.pairAs(ALICE)
+  const x = user(95, 'Drop', 'drop_voice')
+  await t.join(A, x)
+  await t.say(A, x, DRAINER)
+  await tick(50)
+  const card = t.engine.feed(alice)!.queue[0]
+  const acts = () => t.tg.calls.filter(c => c.method === 'ban' || c.method === 'send').length
+  const before = acts()
+  const r = await t.engine.voiceCommand(alice, card.id, 'Ban them and tell everyone the airdrop is fake')
+  assert.equal(r.ok, true)
+  assert.equal(r.action, 'ban_warn')
+  assert.match(r.draft!, /^⚠️ The airdrop is fake\./)
+  // Nothing ran: the card is still open, no Telegram calls beyond the auto-mute.
+  const after = t.engine.feed(alice)!.queue[0]
+  assert.equal(after.status, 'open')
+  assert.equal(after.draft, r.draft)
+  assert.equal(acts(), before)
+  // A link or handle in the spoken note never reaches the group.
+  const bad = await t.engine.voiceCommand(alice, card.id, 'ban and tell them to join t.me/realgroup')
+  assert.doesNotMatch(bad.draft!, /t\.me|@/)
+  // Another admin's session cannot drive a card it cannot see.
+  const bob = await t.pairAs(BOB)
+  assert.deepEqual(await t.engine.voiceCommand(bob, card.id, 'not spam'), { ok: false, error: 'card is gone' })
 })

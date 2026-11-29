@@ -10,7 +10,7 @@
 // taps and holds), and waits on the Warden API between beats.
 
 import { readFileSync } from 'node:fs'
-import { clipMs, ensureVoices, LINES, type Line, type LineId } from './voice.ts'
+import { clipMs, ensureVoices, LINES, micPcm, type Line, type LineId } from './voice.ts'
 
 const MOCK = process.env.TGMOCK ?? 'http://localhost:8081'
 const SIM = process.env.SIM_API ?? 'http://localhost:9898'
@@ -55,6 +55,17 @@ const ring = {
     await stage({ gesture: 'Ring: tap' })
     await post(`${VITE}/__emu/send`, { type: 'input', gesture: 'tap', source: 'ring', index })
   },
+  /** Push-to-talk: hold, speak (heard on the stage, streamed into the emulated mic), release. */
+  async talk(id: LineId) {
+    await stage({ gesture: 'Ring: hold and speak' })
+    await post(`${VITE}/__emu/send`, { type: 'input', gesture: 'longStart', source: 'ring' })
+    await sleep(350)
+    console.log(`${stamp()}  [${id}] (Miru) ${LINES[id].say}`)
+    await stage({ caption: LINES[id].caption, sub: '', voice: id })
+    await post(`${VITE}/__emu/send`, { type: 'speak', pcm: micPcm(id) })
+    await sleep(clipMs(id) + 300)
+    await post(`${VITE}/__emu/send`, { type: 'input', gesture: 'longEnd', source: 'ring' })
+  },
   async hold() {
     await stage({ gesture: 'Ring: hold' })
     await post(`${VITE}/__emu/send`, { type: 'input', gesture: 'longStart', source: 'ring' })
@@ -65,7 +76,7 @@ const ring = {
 
 // ------------------------------------------------------------------ Warden state
 
-interface Card { id: string; kind: string; title: string; ai?: string; likelyOk?: boolean; status: string; actions: { id: string; label: string }[]; attempt?: string; resolution?: { summary: string } }
+interface Card { id: string; kind: string; title: string; draft?: string; ai?: string; likelyOk?: boolean; status: string; actions: { id: string; label: string }[]; attempt?: string; resolution?: { summary: string } }
 interface Feed { queue: Card[]; recent: Card[]; paired: boolean }
 
 function token(): string {
@@ -123,15 +134,18 @@ async function main() {
   const verdict = say('drainer2')
   await until('the AI verdict', shown(c => c.kind === 'scam' && !!c.ai), 12_000).catch(() => undefined)
   await verdict
-  const pick = say('drainer3')
-  await sleep(1400)
-  await ring.down()
-  await pick
-  await ring.tap(1)
+  const before = (await feed()).queue.find(c => c.kind === 'scam')?.draft
+  await say('drainer3')
+  await ring.talk('cmdDrainer')
+  const confirm = say('drainer3b')
+  await until('the spoken pick', f => f.queue.find(c => c.kind === 'scam' && c.draft !== before), 12_000)
+  await sleep(1800)
+  await ring.tap(0)
+  await confirm
   await say('drainer4') // spoken during the undo window
   await result('the ban result')
   await say('drainer5')
-  await sleep(800)
+  await sleep(300)
 
   // 2. Impersonator, with undo -------------------------------------------------
   await scenario('impersonator')
@@ -144,11 +158,9 @@ async function main() {
   await sleep(900)
   await say('imp3')
   await sleep(600)
-  const again = say('imp4')
   await ring.tap(0)
-  await again
   await result('the impersonator ban')
-  await sleep(1500)
+  await sleep(600)
 
   // 3. AI clears a false alarm ------------------------------------------------
   await scenario('warner')
@@ -181,7 +193,7 @@ async function main() {
     await one
     await result('the spam ban')
   }
-  await sleep(1500)
+  await sleep(800)
 
   // 5. Join requests -------------------------------------------------------------
   await scenario('joinreq')
@@ -195,7 +207,7 @@ async function main() {
   await ring.tap(0)
   await say('join2')
   await result('the second decision')
-  await sleep(1200)
+  await sleep(600)
 
   // 6. Telegram-side setup ---------------------------------------------------------
   await stage({ mode: 'dm' })
@@ -203,7 +215,7 @@ async function main() {
   await sleep(1500)
   await post(`${MOCK}/mock/dm`, { text: '/status' })
   await setupLine
-  await sleep(1200)
+  await sleep(800)
   await stage({ mode: 'groups' })
 
   // 7. Close ------------------------------------------------------------------------
@@ -211,7 +223,7 @@ async function main() {
   await sleep(400)
   await stage({ caption: '', sub: '', title: 'Warden|github.com/miruphone/even-g2-hackathon|Even Hub SDK · Telegram Bot API · OpenAI · narration: Gemini TTS' })
   await say('outro')
-  await sleep(2200)
+  await sleep(1600)
   if (RECORD) await (await import('./obs.ts')).stopRecording()
   console.log(`${stamp()}  done`)
   process.exit(0) // the OBS connection would keep the process alive

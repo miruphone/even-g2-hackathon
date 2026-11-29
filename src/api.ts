@@ -114,6 +114,13 @@ export class Api {
     return this.request<{ ok: boolean; error?: string; card?: Card; attempt?: string; now?: number }>('POST', '/act', { id, action })
   }
 
+  /** Hold-to-talk on a card: 16 kHz s16le mono PCM. Picks an action, never runs one. */
+  voice(id: string, pcm: Uint8Array) {
+    let bin = ''
+    for (let i = 0; i < pcm.length; i += 0x8000) bin += String.fromCharCode(...pcm.subarray(i, i + 0x8000))
+    return this.request<{ ok: boolean; error?: string; heard?: string; action?: ActionId; draft?: string }>('POST', '/voice', { id, pcm: btoa(bin) }, 20_000)
+  }
+
   undo(id?: string) {
     return this.request<{ ok: boolean; error?: string; id?: string; attempt?: string }>('POST', '/undo', id ? { id } : {})
   }

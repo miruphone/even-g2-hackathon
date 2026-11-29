@@ -72,11 +72,11 @@ function send(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body))
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(req: IncomingMessage, limit = 64 * 1024): Promise<Record<string, unknown>> {
   let raw = ''
   for await (const chunk of req) {
     raw += chunk
-    if (raw.length > 64 * 1024) throw new Error('body too large')
+    if (raw.length > limit) throw new Error('body too large')
   }
   if (!raw) return {}
   const v = JSON.parse(raw) as unknown
@@ -136,6 +136,14 @@ const server = createServer(async (req, res) => {
       const action = body.action as ActionId
       if (typeof body.id !== 'string' || !ACTIONS.includes(action)) return send(res, 400, { error: 'bad request' })
       const r = await engine.act(token, body.id, action)
+      return send(res, r.ok ? 200 : 409, r)
+    }
+
+    if (req.method === 'POST' && path === '/voice') {
+      // Hold-to-talk: base64 16 kHz s16le mono PCM, at most ~12 s.
+      const body = await readJson(req, 600 * 1024)
+      if (typeof body.id !== 'string' || typeof body.pcm !== 'string') return send(res, 400, { error: 'bad request' })
+      const r = await engine.voice(token, body.id, Buffer.from(body.pcm, 'base64'))
       return send(res, r.ok ? 200 : 409, r)
     }
 

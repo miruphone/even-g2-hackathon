@@ -15,7 +15,7 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { draftWarning, llmName, review as llmReview, templateWarning, type ReviewInput, type Verdict } from './classify.ts'
+import { draftFromNote, draftWarning, interpretCommand, llmName, parseCommand, review as llmReview, templateWarning, transcribe, type ReviewInput, type Verdict, type VoiceAction } from './classify.ts'
 import {
   adminHandle,
   analyzeJoin,
@@ -62,6 +62,15 @@ const LIFT_RETRY_MAX_MS = 10 * 60_000
 // ---------------------------------------------------------------------------
 
 export type ActionId = 'ban' | 'ban_warn' | 'delete' | 'mute' | 'dismiss' | 'approve' | 'decline' | 'lock' | 'later'
+
+/** What the glasses get back after hold-to-talk on a card. */
+export interface VoiceResult {
+  ok: boolean
+  error?: string
+  heard?: string
+  action?: VoiceAction
+  draft?: string
+}
 
 export interface CardAction {
   id: ActionId
@@ -202,6 +211,7 @@ interface Incident {
   firstMsgAt?: number // when the first offending message was seen
   deferred?: boolean // "Later": behind every other open card
   draft?: string // public warning prepared in advance
+  voiceDraft?: boolean // the draft was written from the admin's spoken words
   likelyOk?: boolean
   pending?: Pending
   lastError?: string
@@ -888,10 +898,53 @@ export class Engine {
     inc.draft = templateWarning({ groupTitle: '', kind: inc.kind, label: '', signals: [], impersonated: inc.impersonated })
     const ev = inc.evidence.get(chatId)
     const text = await draftWarning({ groupTitle: this.groups.get(chatId)?.title ?? '', kind: inc.kind, label: ev?.title ?? KIND_TITLE[inc.kind], signals: ev?.signals ?? [], impersonated: inc.impersonated })
-    if (inc.status === 'open' || inc.status === 'pending') {
+    if ((inc.status === 'open' || inc.status === 'pending') && !inc.voiceDraft) {
       inc.draft = text
       this.bump()
     }
+  }
+
+  // ---------------------------------------------------------------- voice
+
+  /** Hold-to-talk on a card: speech picks an action (never runs one) and can write the warning. */
+  async voice(token: string, incidentId: string, pcm: Buffer): Promise<VoiceResult> {
+    const s = this.session(token)
+    if (!s?.userId) return { ok: false, error: 'not paired' }
+    const i = this.incidents.get(incidentId)
+    if (!i || i.status !== 'open' || !this.card(i, s.userId)) return { ok: false, error: 'card is gone' }
+    if (pcm.length < 16000 * 2 * 0.3) return { ok: false, error: 'too short, hold and speak' }
+    let heard: string | null
+    try {
+      heard = await transcribe(pcm)
+    } catch (e) {
+      console.warn('[voice] transcription failed:', e instanceof Error ? e.message : e)
+      return { ok: false, error: 'could not hear that' }
+    }
+    if (heard === null) return { ok: false, error: 'voice needs OpenAI' }
+    return this.voiceCommand(token, incidentId, heard)
+  }
+
+  /** The part after speech-to-text (tests call it directly). */
+  async voiceCommand(token: string, incidentId: string, heard: string): Promise<VoiceResult> {
+    const s = this.session(token)
+    if (!s?.userId) return { ok: false, error: 'not paired' }
+    const i = this.incidents.get(incidentId)
+    if (!i || i.status !== 'open' || !this.card(i, s.userId)) return { ok: false, error: 'card is gone' }
+    const available = this.actionsFor(i)
+    let cmd = parseCommand(heard, available)
+    if (!cmd.action) cmd = await interpretCommand(heard, available)
+    console.log(`[voice] ${incidentId}: ${cmd.action ?? 'no action'}${cmd.note ? ' + note' : ''}`)
+    if (!cmd.action) return { ok: true, heard }
+    if (cmd.action === 'ban_warn' && cmd.note) {
+      const chatId = [...i.evidence.keys()][0]
+      const ev = i.evidence.get(chatId)
+      const text = await draftFromNote({ groupTitle: this.groups.get(chatId)?.title ?? '', kind: i.kind, label: ev?.title ?? KIND_TITLE[i.kind], signals: ev?.signals ?? [], impersonated: i.impersonated }, cmd.note)
+      if (i.status !== 'open') return { ok: false, error: 'card is gone' }
+      i.draft = text
+      i.voiceDraft = true
+      this.bump()
+    }
+    return { ok: true, heard, action: cmd.action, draft: cmd.action === 'ban_warn' ? i.draft : undefined }
   }
 
   private hasPair(i: Incident, chatId: number, userId: number): boolean {

@@ -13,6 +13,10 @@
       "whitelist": [
         "https://warden-api.example.com"
       ]
+    },
+    {
+      "name": "g2-microphone",
+      "desc": "Hold on a card to speak a moderation command. The microphone is open only while you hold."
     }
   ],
   "supported_languages": [

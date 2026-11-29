@@ -5,8 +5,12 @@
 //   idle     "All quiet" with today's numbers, or what setup still needs
 //   recent   what was done, newest first
 //   pair     the code to send to the bot
+//
+// Voice: hold on a card and speak ("ban them", "not spam", "ban and tell them
+// the airdrop is fake"). Speech only moves the matching action to the top of
+// the list; a tap still runs it, with the same 5 s undo.
 
-import type { EvenAppBridge } from '@evenrealities/even_hub_sdk'
+import { AudioInputSource, type EvenAppBridge } from '@evenrealities/even_hub_sdk'
 import { Api, Unauthorized, type ActionId, type Card, type Feed } from './api'
 import { enqueue, initGlasses, renderPage, setText, type ContainerSpec, type MenuItem } from './core/bridge'
 import { parseEvent, type Input } from './core/input'
@@ -28,6 +32,8 @@ const MENU_RECENT = 13
 const MENU_UNPAIR = 14
 
 const RESULT_MS = 3500
+const MAX_TALK_MS = 8000
+const MIN_TALK_BYTES = 16000 * 2 * 0.3 // 0.3 s of 16 kHz s16le
 
 const KIND_LABEL: Record<Card['kind'], string> = {
   scam: 'SCAM',
@@ -68,6 +74,21 @@ interface Focus {
   sent: Promise<void>
 }
 
+/** Hold-to-talk on a card. */
+interface Talk {
+  cardId: string
+  chunks: Uint8Array[]
+  bytes: number
+  timer: ReturnType<typeof setTimeout>
+}
+
+/** What the wearer said on a card, waiting for a tap to confirm. */
+interface VoicePick {
+  cardId: string
+  action: ActionId
+  heard: string
+}
+
 interface Result {
   head: string
   lines: string[]
@@ -91,6 +112,9 @@ export async function startApp(bridge: EvenAppBridge) {
   let wasPaired: boolean | null = null
   let lastBody = ''
   let lastFooter = ''
+  let talk = null as Talk | null
+  let hearing: string | null = null // card id while speech is being transcribed
+  let pick = null as VoicePick | null
   // Cards hidden locally after a tap, until the backend reports on them.
   const acting = new Set<string>()
 
@@ -110,7 +134,13 @@ export async function startApp(bridge: EvenAppBridge) {
   /** The glasses font has no emoji: drop them (the warning starts with ⚠️). */
   const plain = (s: string) => s.replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '').replace(/\s+/g, ' ').trim()
 
-  const openCards = () => (feed?.queue ?? []).filter(c => c.status === 'open' && !acting.has(c.id))
+  /** A spoken pick moves that action to the top row, where the ring selection starts. */
+  const withPick = (c: Card): Card => {
+    if (pick?.cardId !== c.id) return c
+    const a = c.actions.find(x => x.id === pick!.action)
+    return a ? { ...c, actions: [a, ...c.actions.filter(x => x !== a)] } : c
+  }
+  const openCards = () => (feed?.queue ?? []).filter(c => c.status === 'open' && !acting.has(c.id)).map(withPick)
   const kindOf = (c: Card) => (c.likelyOk ? 'LIKELY OK' : KIND_LABEL[c.kind])
 
   function toastText(): string | null {
@@ -139,9 +169,12 @@ export async function startApp(bridge: EvenAppBridge) {
       return focus.phase === 'sending' ? '  sending…' : '  applying…'
     }
     if (view === 'card' && card) {
+      if (talk?.cardId === card.id) return '  ● listening…'
+      if (hearing === card.id) return '  hearing…'
+      if (pick?.cardId === card.id) return '  ▶ tap to confirm'
       const waiting = openCards().length - 1
       const parts = [card.autoMuted ? 'auto-muted' : '', waiting > 0 ? `+${waiting} waiting` : ''].filter(Boolean)
-      if (parts.length) return '  ' + parts.join(' · ')
+      return '  ' + (parts.length ? parts.join(' · ') : 'Hold: speak')
     }
     return `          ${clock()}`
   }
@@ -177,7 +210,10 @@ export async function startApp(bridge: EvenAppBridge) {
   /** Three lines: verdict, who/where/how many, and the one reason that matters. */
   function cardBody(c: Card): string {
     let why: string
-    if (c.error) why = `! ${c.error}`
+    if (talk?.cardId === c.id) why = '● Listening… say "ban", "mute", "not spam"'
+    else if (hearing === c.id) why = 'Hearing you…'
+    else if (pick?.cardId === c.id) why = `You: "${clip(pick.heard, 46)}"`
+    else if (c.error) why = `! ${c.error}`
     else if (c.aiReason) why = `AI ● ${c.aiReason}`
     else if (c.ai) why = `AI ● ${c.ai}`
     else why = c.signals.filter(s => s !== c.title).slice(0, 2).join(' · ')
@@ -401,6 +437,7 @@ export async function startApp(bridge: EvenAppBridge) {
       return
     }
     log(`act ${a.id} on ${shown.id} (${shown.title})`)
+    if (pick?.cardId === shown.id) pick = null
     if (a.id === 'later') {
       acting.add(shown.id)
       flash('Moved to the back', 1500)
@@ -444,6 +481,62 @@ export async function startApp(bridge: EvenAppBridge) {
       void render()
     } finally {
       resolveSent()
+    }
+  }
+
+  // ---------------------------------------------------------------- voice
+
+  async function startTalk(c: Card) {
+    if (talk || hearing) return
+    pick = null
+    const t: Talk = { cardId: c.id, chunks: [], bytes: 0, timer: setTimeout(() => void stopTalk(), MAX_TALK_MS) }
+    talk = t
+    void render() // the actions return to their own order
+    try {
+      const ok = await enqueue('audioControl', () => bridge.audioControl(true, AudioInputSource.Glasses))
+      if (!ok) throw new Error('refused')
+    } catch (e) {
+      log(`mic failed: ${String(e)}`)
+      if (talk === t) {
+        clearTimeout(t.timer)
+        talk = null
+        flash('Microphone unavailable', 3000)
+        void render()
+      }
+    }
+  }
+
+  async function stopTalk() {
+    const t = talk
+    if (!t) return
+    clearTimeout(t.timer)
+    talk = null
+    void enqueue('audioControl', () => bridge.audioControl(false)).catch(e => log(`mic stop failed: ${String(e)}`))
+    if (t.bytes < MIN_TALK_BYTES) {
+      flash('Hold, speak, then release', 2500)
+      void render()
+      return
+    }
+    const pcm = new Uint8Array(t.bytes)
+    let at = 0
+    for (const ch of t.chunks) {
+      pcm.set(ch, at)
+      at += ch.length
+    }
+    hearing = t.cardId
+    void render()
+    try {
+      const r = await api.voice(t.cardId, pcm)
+      if (!r.ok) flash(r.error ?? 'Could not hear that', 3500)
+      else if (r.action) {
+        pick = { cardId: t.cardId, action: r.action, heard: r.heard ?? '' }
+        log(`voice: "${r.heard}" -> ${r.action}`)
+      } else flash(`Heard "${clip(r.heard ?? '', 22)}" · no action`, 4000)
+    } catch {
+      flash('Voice failed: network error', 3500)
+    } finally {
+      hearing = null
+      void render()
     }
   }
 
@@ -497,13 +590,26 @@ export async function startApp(bridge: EvenAppBridge) {
       }
       return
     }
+    if (input.kind === 'audio') {
+      if (talk && talk.bytes < 16000 * 2 * 12) {
+        talk.chunks.push(input.pcm)
+        talk.bytes += input.pcm.length
+      }
+      return
+    }
     if (input.kind !== 'gesture') return
+    if (input.gesture === 'longEnd') {
+      if (talk) void stopTalk()
+      return
+    }
     if (input.gesture === 'double') {
       void enqueue('shutDownPageContainer', () => bridge.shutDownPageContainer(1))
       return
     }
     if (input.gesture === 'longStart') {
-      void undo()
+      // On a card, hold is push-to-talk; everywhere else it undoes the last action.
+      if (shownView === 'card' && shownCard && online && !transitioning) void startTalk(shownCard)
+      else void undo()
       return
     }
     if (input.gesture !== 'tap') return

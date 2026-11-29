@@ -43,9 +43,10 @@ Community managers and moderators of busy Telegram groups, crypto projects first
 2. **Rules score every message.** Fast, explainable signals: drainer-style links, airdrop and claim bait, seed-phrase requests, "DM me" pitches, look-alike domains, accounts that clone an admin's name, floods, the same text across groups, join spikes, and risky join requests. When the rules are unsure, an LLM (OpenAI or Claude) reviews the message and returns a short verdict.
 3. **Related events become one card.** The same account or the same text across three groups is one incident, not three.
 4. **The worst cases are stopped at once.** High-confidence scams and impersonators are muted at once, which can be undone. A human makes the final call.
-5. **You decide in one tap.** The card shows the verdict, who and where, and one reason (the AI's, or the strongest rule). Swipe through the actions and tap one. Warden mutes the account right away, keeps the card on screen for 5 seconds so you can hold to undo, and then bans the account and deletes its messages in every affected group. The result says how long the scam stayed visible.
+5. **You decide in one tap.** The card shows the verdict, who and where, and one reason (the AI's, or the strongest rule). Swipe through the actions and tap one, or hold and say it ("ban them", "not spam"). Warden mutes the account right away, keeps the card on screen for 5 seconds so you can hold to undo, and then bans the account and deletes its messages in every affected group. The result says how long the scam stayed visible.
 6. **AI writes the follow-up, and you see it first.** "Ban + purge + warn" posts a short warning drafted in advance by the LLM and shown on the glasses during the undo window. Drafts with links, handles or markdown fall back to a template.
-7. **The AI is a second opinion, not a hair trigger.** When the rules mute someone who was only warning others about a scam (quoting its link), the AI reads the intent, lifts the mute and turns the card into LIKELY OK with "Not spam: trust user" first.
+7. **Say it instead of swiping.** Hold on a card and speak: "ban them", "mute", "not spam", "lock it", "let them in". Speech is transcribed on the backend (OpenAI `gpt-4o-mini-transcribe`) and only moves the matching action to the top of the list; nothing runs until you tap, and the 5-second undo still applies. Add what the group should hear ("ban them and tell everyone the airdrop is fake") and the AI turns your words into the public warning, through the same no-links, no-handles filter.
+8. **The AI is a second opinion, not a hair trigger.** When the rules mute someone who was only warning others about a scam (quoting its link), the AI reads the intent, lifts the mute and turns the card into LIKELY OK with "Not spam: trust user" first.
 
 ### Glasses controls
 
@@ -53,9 +54,11 @@ Community managers and moderators of busy Telegram groups, crypto projects first
 |---|---|---|---|
 | Swipe | choose an action | - | scroll |
 | Tap | run the action | open recent actions | back |
-| Hold | undo the last action (5 s window) | undo | undo |
+| Hold | speak a command (picks the action; tap confirms) | undo the last action | undo |
 | Double tap | exit | exit | exit |
 | Context menu | undo, auto-mute on/off, recent, unpair (asks to confirm) | | |
+
+On the undo screen after a tap, hold undoes that action.
 
 The phone page inside the Even app handles pairing, lists your groups with any missing bot rights and how to fix them, and keeps the record: each incident with its message (phone only), the AI's reason, the warning that would be or was posted, and the outcome.
 
@@ -78,6 +81,7 @@ The phone page inside the Even app handles pairing, lists your groups with any m
 - Actions run only in groups where the paired Telegram account is an admin, and the server checks this on every action.
 - Each destructive action starts with a mute that can be undone and gives a 5-second undo window. "Not spam: trust user" lifts the auto-mute and whitelists the user in that group.
 - The classifier treats message text as untrusted data, so injected instructions are only evidence. It is told to be conservative about normal crypto conversation.
+- Voice: the microphone is open only while you hold on a card (8 s at most). The audio goes to the backend for transcription and is not stored; speech never runs an action by itself.
 - No funds and no trading are involved.
 
 ## Architecture
@@ -124,13 +128,15 @@ To play the whole demo hands-free (scenarios, ring gestures and captions on the 
 4. Add the bot to a group as an admin with "Delete messages" and "Ban users". You must be an admin of that group too.
 5. Send the pairing code shown on the glasses to the bot.
 
-Environment variables for the backend: `PORT` (8787), `TELEGRAM_API_BASE`, `WARDEN_DATA` (data/warden.json), `WARDEN_LLM` (openai, claude or none; default: whichever key is set), `OPENAI_MODEL` (gpt-5.4-nano), `WARDEN_MODEL` (claude-opus-5-5), `CORS_ORIGINS` (*). Use `WARDEN_OPENAI_API_KEY` rather than `OPENAI_API_KEY` in `.env`: Node does not let `.env` override a variable that is already set system-wide. For the app: `VITE_WARDEN_API` (the backend URL in production builds).
+Warden has been run end to end this way against real Telegram groups with a real bot (rights checks, mutes, bans with message removal, warnings, raid locks, join requests). The demo video uses the Telegram mock so the attacks happen on cue.
+
+Environment variables for the backend: `PORT` (8787), `TELEGRAM_API_BASE`, `WARDEN_DATA` (data/warden.json), `WARDEN_LLM` (openai, claude or none; default: whichever key is set), `OPENAI_MODEL` (gpt-5.4-nano), `WARDEN_MODEL` (claude-opus-5-5), `WARDEN_STT_MODEL` (gpt-4o-mini-transcribe; voice needs OpenAI), `CORS_ORIGINS` (*). Use `WARDEN_OPENAI_API_KEY` rather than `OPENAI_API_KEY` in `.env`: Node does not let `.env` override a variable that is already set system-wide. For the app: `VITE_WARDEN_API` (the backend URL in production builds).
 
 ## Development tools in this repo
 
 - `tools/tgmock/`: a mock Telegram Bot API with scripted attacks, a live viewer, and a `/stage` overlay (simulated Telegram, captions) for recording.
 - `tools/demo/`: the scripted demo take and the OBS recording controller.
-- `src/dev/emulator.ts` + `tools/emulator/`: hardware emulator for the desktop simulator (ring, left temple, long press, context menu, IMU, location), with a control panel at `/__emu` and a WebSocket hub at `/__emu/ws`. Scriptable: `curl -X POST localhost:5173/__emu/send -d '{"type":"input","source":"ring","gesture":"tap"}'`.
+- `src/dev/emulator.ts` + `tools/emulator/`: hardware emulator for the desktop simulator (ring, left temple, long press, context menu, IMU, location, and a stand-in microphone fed with `{"type":"speak"}`), with a control panel at `/__emu` and a WebSocket hub at `/__emu/ws`. Scriptable: `curl -X POST localhost:5173/__emu/send -d '{"type":"input","source":"ring","gesture":"tap"}'`.
 - `unreal/G2Sim/`: an Unreal Engine 5.8 desktop and Quest simulator that shows the live glasses display over a 3D first-person view. See [unreal/G2Sim/README.md](unreal/G2Sim/README.md).
 
 Known simulator differences: a double tap closes the app at once with no confirmation. Opening the context menu emits foreground enter and exit events. A Vite full reload makes `createStartUpPageContainer` return `1`, and the app falls back to `rebuildPageContainer`.
